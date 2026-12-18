@@ -92,6 +92,7 @@ def main() -> None:
         "success_rate": run_stats["successes"] / max(args.episodes, 1),
         "avg_score": run_stats["total_score"] / max(args.episodes, 1),
         "avg_steps": run_stats["total_steps"] / max(args.episodes, 1),
+        "loops_broken": run_stats["total_loops_broken"],
         "results": run_stats["results"],
     }
 

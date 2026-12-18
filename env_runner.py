@@ -6,6 +6,29 @@ from alfworld.agents.environment import get_environment
 from alfworld_utils import map_split_name
 
 
+def _patch_textworld_evalsymbol() -> None:
+    """Patch TextWorld eval scoping so ALFWorld grammar works on Python 3.13+."""
+    try:
+        from textworld.envs.pddl.textgen import EvalSymbol, TerminalSymbol
+    except Exception:
+        return
+
+    if getattr(EvalSymbol, "_alfworld_eval_patch", False):
+        return
+
+    def _derive(self, context=None):
+        context = context or self.context
+        variables = dict(context.get("variables", {}))
+        value = eval(self.expression, {"__builtins__": __builtins__}, variables)
+        return [TerminalSymbol(value)]
+
+    EvalSymbol.derive = _derive
+    EvalSymbol._alfworld_eval_patch = True
+
+
+_patch_textworld_evalsymbol()
+
+
 class ActionPolicy(Protocol):
     def select_action(
         self,
@@ -51,6 +74,24 @@ def _infer_task_type(infos: Dict, observation: str) -> str:
     return "pick_and_place_simple"
 
 
+def _norm_action(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _same_observation(a: str, b: str) -> bool:
+    return re.sub(r"\s+", " ", a.strip().lower()) == re.sub(r"\s+", " ", b.strip().lower())
+
+
+def _repeat_streak(trajectory: List[Tuple[str, str]], action_norm: str) -> int:
+    streak = 0
+    for past_action, _ in reversed(trajectory):
+        if _norm_action(past_action) == action_norm:
+            streak += 1
+        else:
+            break
+    return streak
+
+
 def build_env(config: Dict, split: str):
     split_name = map_split_name(split)
     env = get_environment(config["env"]["type"])(config, train_eval=split_name)
@@ -68,6 +109,7 @@ def run_episodes(
     successes = 0
     total_score = 0.0
     total_steps = 0
+    total_loops_broken = 0
 
     for ep in range(episodes):
         obs, infos = env.reset()
@@ -86,11 +128,22 @@ def run_episodes(
         trajectory: List[Tuple[str, str]] = []
         last_score = 0.0
         won = False
+        episode_loops_broken = 0
 
         print(f"[episode {ep + 1:03d} start] task={episode_goal_text} task_type={task_type}")
 
         while not done and step_count < max_steps:
             admissible = list(infos["admissible_commands"][0])
+
+            # Detect whether we are currently in a likely local loop:
+            # same action repeated and observation unchanged.
+            loop_candidate = False
+            blocked_norm = ""
+            if len(trajectory) >= 2:
+                blocked_norm = _norm_action(trajectory[-1][0])
+                repeated = _repeat_streak(trajectory, blocked_norm) >= 2
+                unchanged_obs = _same_observation(trajectory[-1][1], trajectory[-2][1])
+                loop_candidate = repeated and unchanged_obs
 
             action, thought = policy.select_action(
                 observation=observation,
@@ -99,6 +152,8 @@ def run_episodes(
                 task_type=task_type,
                 goal_text=episode_goal_text,
             )
+            if loop_candidate and _norm_action(action) != blocked_norm:
+                episode_loops_broken += 1
 
             obs, scores, dones, infos = env.step([action])
             next_observation = obs[0]
@@ -120,6 +175,7 @@ def run_episodes(
         successes += int(success)
         total_score += last_score
         total_steps += step_count
+        total_loops_broken += episode_loops_broken
 
         results.append(
             {
@@ -128,12 +184,13 @@ def run_episodes(
                 "won": bool(won),
                 "score": float(last_score),
                 "steps": int(step_count),
+                "loops_broken": int(episode_loops_broken),
             }
         )
 
         print(
             f"[episode {ep + 1:03d} done] "
-            f"success={success} score={last_score:.3f} steps={step_count}"
+            f"success={success} score={last_score:.3f} steps={step_count} loops_broken={episode_loops_broken}"
         )
 
     return {
@@ -141,4 +198,5 @@ def run_episodes(
         "successes": successes,
         "total_score": total_score,
         "total_steps": total_steps,
+        "total_loops_broken": total_loops_broken,
     }

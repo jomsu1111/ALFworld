@@ -26,10 +26,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--model-id", default="gpt-5-mini")
     parser.add_argument("--openai-api-key", default=None, help="OpenAI API key. If omitted, uses OPENAI_API_KEY env.")
-    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--top-p", type=float, default=1.0)
-    parser.add_argument("--max-new-tokens", type=int, default=64)
+    parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument("--history-window", type=int, default=12)
+    parser.add_argument("--enforce-step-order", dest="enforce_step_order", action="store_true")
+    parser.add_argument("--no-enforce-step-order", dest="enforce_step_order", action="store_false")
+    parser.set_defaults(enforce_step_order=True)
     parser.add_argument("--prompting-mode", choices=["react", "direct"], default="react")
     parser.add_argument("--use-reflexion", dest="use_reflexion", action="store_true")
     parser.add_argument("--no-reflexion", dest="use_reflexion", action="store_false")
@@ -64,6 +67,7 @@ def main() -> None:
         max_new_tokens=args.max_new_tokens,
         history_window=args.history_window,
         prompting_mode=args.prompting_mode,
+        enforce_step_order=args.enforce_step_order,
         use_reflexion=args.use_reflexion,
         reflection_window=args.reflection_window,
         reuse=True,
@@ -83,11 +87,13 @@ def main() -> None:
         "episodes": args.episodes,
         "max_steps": args.max_steps,
         "prompting_mode": args.prompting_mode,
+        "enforce_step_order": args.enforce_step_order,
         "use_reflexion": args.use_reflexion,
         "reflection_window": args.reflection_window,
         "success_rate": run_stats["successes"] / max(args.episodes, 1),
         "avg_score": run_stats["total_score"] / max(args.episodes, 1),
         "avg_steps": run_stats["total_steps"] / max(args.episodes, 1),
+        "loops_broken": run_stats["total_loops_broken"],
         "results": run_stats["results"],
     }
 

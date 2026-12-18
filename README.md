@@ -1,131 +1,102 @@
-# ALFWorld + Llama-3-8B Few-shot Runner
+# ALFWorld에서 Llama-3-8B 에이전트 평가
 
-ALFWorld 텍스트 환경에서 `meta-llama/Meta-Llama-3-8B-Instruct`로 평가를 수행하는 실행 코드입니다.
-현재 정책은 **ReAct few-shot 기반 단일 액션 선택**으로 구성되어 있으며, subgoal/reflexion 로직은 제거된 상태입니다.
+텍스트 환경 ALFWorld에서 `Meta-Llama-3-8B-Instruct`를 zero-shot, few-shot, ReAct, Reflexion 프롬프트 정책 6종으로 평가하는 실험 코드입니다. YAI 26-1 NLP 기초연구팀 활동 중 2026년 2월에 작성했습니다.
 
-참고: https://github.com/alfworld/alfworld
+## 배경
 
-## 1) 권장 환경
+ALFWorld는 "서랍에서 컵을 꺼내 씻은 뒤 선반에 놓아라" 같은 가정 내 과업을 텍스트 명령으로 수행하는 환경입니다. 작은 오픈 LLM이 프롬프트만으로 이런 과업을 얼마나 푸는지, ReAct 형식이나 Reflexion(실패 메모) 같은 프롬프트 기법이 도움이 되는지 확인하려고 만들었습니다.
 
-- Python `3.10` 또는 `3.11`
-- CUDA GPU 권장 (8B 모델 추론)
+## 방법
 
-## 2) 설치
+- 매 스텝 환경이 주는 `admissible_commands` 중 하나를 모델이 고릅니다. 모델이 쓴 문장은 admissible command에 맞춰 정규화합니다.
+- `policies/`에 정책 6종이 있고 `--method`로 고릅니다.
+
+| `--method` | 내용 |
+|---|---|
+| `zero_shot` | 예시 없이 프롬프트만 사용 |
+| `few_shot` | 과업 유형별 예시 1개를 프롬프트에 포함, 행동만 출력 |
+| `few_shot_react` | few-shot + Thought → Action 형식 |
+| `few_shot_reflexion` | few_shot에 실패 메모(Reflexion) 추가 |
+| `few_shot_react_reflexion` | few_shot_react에 실패 메모 추가 |
+| `few_shot_react_scoring` | 후보 액션을 여러 개 뽑아 점수로 고름 (`--scoring-samples`) |
+
+- 과업 유형 6가지(pick_and_place_simple, clean, heat, cool, two_obj, look_at_obj_in_light)마다 few-shot 예시를 따로 둡니다.
+- 최근 trajectory는 `Visited / Holding / Opened` 요약으로 프롬프트에 넣습니다.
+- Reflexion은 관찰에 "nothing happens", "can't" 같은 실패 신호가 있으면 직전 액션을 반복하지 말라는 메모를 프롬프트에 붙입니다.
+- `env_runner.py`는 같은 액션을 반복하고 관찰이 바뀌지 않는 구간(로컬 루프)을 감지해, 정책이 다른 액션을 고르면 `loops_broken`으로 셉니다. 이 필드는 최신 코드에서 추가해서 이전 결과 파일에는 없습니다.
+- Llama-3는 Hugging Face + 4bit 양자화(기본값)로 돌립니다. GPT-5는 OpenAI API로 같은 루프에 연결합니다(`oepnai/`).
+
+## 결과
+
+`outputs/*.json` 기준입니다. 설정마다 에피소드 수와 split이 달라서 정책 간 우열은 비교할 수 없습니다. 같은 조건에서 정책 6종을 비교한 표는 만들지 못했습니다.
+
+| 모델 | 설정 | split | 에피소드 | 최대 스텝 | 성공 | 평균 스텝 | 파일(타임스탬프) |
+|---|---|---|---|---|---|---|---|
+| Llama-3-8B | few_shot_react | eval_ood | 134 | 50 | 19건 (14.2%) | 45.4 | `..._few_shot_react_20260228_093923` |
+| Llama-3-8B | few_shot_react | eval_ood | 10 | 50 | 2건 (20.0%) | 44.3 | `..._few_shot_react_20260228_122324` |
+| Llama-3-8B | few_shot_react_reflexion | eval_id | 15 | 50 | 0건 | 50.0 | `..._few_shot_react_reflexion_20260228_113746` |
+| Llama-3-8B | react + reflexion (초기 버전) | eval_id | 10 | 60 | 0건 | 59.8 | `..._react_reflexion_20260225_052714` |
+| Llama-3-8B | 기본 프롬프트 (초기 버전) | eval_id | 20 | 50 | 0건 | 50.0 | `..._20260224_154444` |
+| GPT-5 | react + reflexion | eval_id | 10 | 60 | 0건 | 40.0 | `..._gpt-5_react_reflexion_20260225_024030` |
+
+- 가장 큰 실행은 few_shot_react의 eval_ood(valid_unseen) 134에피소드이고, 19건 성공(14.2%)입니다.
+- 나머지 설정은 에피소드 수가 10~20개로 적고 대부분 성공이 없었습니다. 표본이 작아 방법 간 차이로 읽기 어렵습니다.
+- `eval_ood_..._few_shot_react_20260228_06*` 파일 9개는 에피소드 1개짜리 디버깅 실행이라 표에서 뺐습니다.
+- 성공률이 낮은 원인(프롬프트, 4bit 양자화, 모델 크기 등)은 분리해서 확인하지 못했습니다.
+
+`aggregate_results.py`는 `outputs/`에서 방법별 가장 최근 파일을 골라 마크다운 표를 만듭니다. 파일 수정 시각을 기준으로 고르므로 클론한 레포에서는 위 표와 다른 파일이 선택될 수 있습니다.
+
+```bash
+python aggregate_results.py --show-source
+```
+
+## 내 역할
+
+실험 코드를 작성하고 실행했습니다.
+
+- 정책 6종 구현 (`policies/`, `model_client.py`)
+- Llama-3 4bit 실행 코드와 GPT-5 API 러너 (`run_alfworld_llama3_zeroshot.py`, `oepnai/`)
+- 로컬 루프 감지, 결과 집계 스크립트 (`env_runner.py`, `aggregate_results.py`)
+
+## 실행
+
+Python 3.10~3.11, CUDA GPU 권장(8B 모델 추론). Llama-3는 Hugging Face에서 접근 권한 승인이 필요합니다.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -U pip
 pip install -r requirements.txt
-```
 
-## 3) 환경 변수
+export ALFWORLD_DATA=/path/to/alfworld/data   # ALFWorld 공식 데이터
+export HF_TOKEN=<본인 Hugging Face 토큰>
 
-```bash
-export ALFWORLD_DATA=/path/to/alfworld/data
-export HF_TOKEN=hf_xxx
-```
+# 스모크 테스트
+python run_alfworld_llama3_zeroshot.py --split eval_id --episodes 2 --max-steps 30
 
-## 4) 실행
-
-스모크 테스트:
-
-```bash
-python run_alfworld_llama3_zeroshot.py \
-  --split eval_id \
-  --episodes 2 \
-  --max-steps 30
-```
-
-일반 실행:
-
-```bash
-python run_alfworld_llama3_zeroshot.py \
-  --split eval_id \
-  --episodes 20 \
-  --max-steps 50 \
+# few-shot ReAct, unseen split
+python run_alfworld_llama3_zeroshot.py --split eval_ood --episodes 134 --max-steps 50 \
   --method few_shot_react
+
+# GPT-5 (OPENAI_API_KEY 환경변수 필요)
+python oepnai/run_alfworld_gpt5_api.py --split eval_id --episodes 10
 ```
 
-주요 인자:
+주요 인자: `--split`(`eval_id` = valid_seen, `eval_ood` = valid_unseen), `--episodes`, `--max-steps`, `--method`, `--model-id`, `--load-in-4bit / --no-load-in-4bit`, `--scoring-samples`, `--output-dir`. 결과는 `outputs/*.json`에 저장됩니다(성공률, 평균 점수, 평균 스텝, 에피소드별 기록).
 
-- `--config`: 설정 파일 경로 (기본: `configs/alfworld_llama3_zeroshot.yaml`)
-- `--split`: `eval_id` 또는 `eval_ood`
-- `--episodes`: 평가 에피소드 수
-- `--max-steps`: 에피소드당 최대 스텝
-- `--model-id`: Hugging Face 모델 ID
-- `--hf-token`: HF 토큰 (미지정 시 `HF_TOKEN` 환경변수 사용)
-- `--load-in-4bit / --no-load-in-4bit`: 4bit 양자화 사용 여부
-- `--temperature`, `--top-p`, `--max-new-tokens`
-- `--history-window`: 프롬프트 state summary 생성 시 참고할 최근 trajectory 길이
-- `--method`: 실험 방법 선택
-  - `zero_shot`
-  - `few_shot`
-  - `few_shot_react`
-  - `few_shot_reflexion`
-  - `few_shot_react_reflexion`
-  - `few_shot_react_scoring`
-- `--scoring-samples`: `few_shot_react_scoring`에서 후보 샘플 수
-- `--output-dir`: 결과 JSON 저장 디렉토리
+## 구조
 
-## 5) 정책 개요
+```
+run_alfworld_llama3_zeroshot.py   # Llama-3 CLI 진입점
+env_runner.py                     # 환경 생성, 에피소드 루프, 로컬 루프 감지
+model_client.py                   # 모델 로딩, 프롬프트 구성, 출력 파싱과 정규화
+policies/                         # 정책 6종 (zero_shot, few_shot, react, reflexion, scoring, factory)
+aggregate_results.py              # outputs/ 결과를 마크다운 표로 집계
+alfworld_utils.py                 # 시드, 설정 로딩, 경로 검증
+oepnai/                           # GPT-5 API 러너 (폴더명은 openai의 오타)
+zero_shot/                        # 대화형(chat) 방식 배치 실행 스크립트
+configs/                          # ALFWorld 설정 YAML
+outputs/                          # 실행 결과 JSON
+```
 
-`model_client.py`의 `LlamaActionPolicy`는 아래 방식으로 동작합니다.
-
-- 태스크 타입별 few-shot 예시 1개(`*_0` 원문)를 프롬프트에 포함
-  - `pick_and_place_simple`
-  - `pick_clean_then_place_in_recep`
-  - `pick_heat_then_place_in_recep`
-  - `pick_cool_then_place_in_recep`
-  - `pick_two_obj_and_place`
-  - `look_at_obj_in_light`
-- 최근 trajectory는 긴 원문 대신 요약 형태로 주입
-  - `Visited: ...`
-  - `Holding: ...`
-  - `Opened: ...`
-- 모델 출력에서 `Thought`/`Action`을 파싱하고,
-- 최종 액션은 `admissible_commands`에 맞춰 정규화 매칭합니다.
-
-## 6) 결과 파일
-
-실행 후 `outputs/*.json`에 저장됩니다.
-
-상위 필드:
-
-- `timestamp`
-- `model_id`
-- `split`
-- `episodes`
-- `max_steps`
-- `prompting_mode`
-- `success_rate`
-- `avg_score`
-- `avg_steps`
-- `results` (episode별 상세)
-
-episode별 필드:
-
-- `episode`
-- `success`
-- `won`
-- `score`
-- `steps`
-
-## 7) 파일 구조
-
-- `run_alfworld_llama3_zeroshot.py`
-  - CLI 엔트리포인트
-  - 환경/정책 초기화, 전체 평가 실행, 결과 저장
-
-- `env_runner.py`
-  - ALFWorld 환경 생성(`build_env`)
-  - 에피소드 루프(`run_episodes`)
-  - 태스크 타입 추론 및 스텝별 action 실행/집계
-
-- `model_client.py`
-  - Llama 모델/토크나이저 로딩
-  - few-shot 기반 프롬프트 구성
-  - 모델 출력 파싱 및 admissible action 매칭
-
-- `alfworld_utils.py`
-  - 시드 고정, YAML 로딩, 경로 검증, split 매핑 유틸
+참고: [ALFWorld](https://github.com/alfworld/alfworld)
